@@ -3,9 +3,83 @@ import atexit
 import sqlite3
 import config
 import crypto_utils
+import os, sqlite3, atexit, shutil, threading
+from datetime import datetime, timedelta
+from config import DB_ENCRYPTED_PATH, SALT_PATH, TEMP_DB_PATH, current_month, db_paths_for_month
+from crypto_utils import generate_salt, derive_key, encrypt_data, decrypt_data
+from gdrive_backup import nightly_backup, month_end_backup
 
 _temp_db_path = None
 _encryption_key = None
+
+
+# ---------- rollover check ----------
+def _should_roll_over() -> bool:
+    """True if current DB is older than the last day of its month."""
+    today = datetime.utcnow()
+    first_of_next = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+    last_day_this_month = first_of_next - timedelta(days=1)
+    db_mtime = datetime.fromtimestamp(DB_ENCRYPTED_PATH.stat().st_mtime) \
+               if DB_ENCRYPTED_PATH.exists() else today
+    return db_mtime.date() >= last_day_this_month.date()
+
+def _perform_roll_over():
+    """Encrypt current DB, then point to new month."""
+    global DB_ENCRYPTED_PATH, SALT_PATH, TEMP_DB_PATH
+    encrypt_and_save()          # finish old month
+    month_end_backup()          # Google-Drive month-end copy
+    # switch to new month
+    new_month = current_month()
+    DB_ENCRYPTED_PATH, SALT_PATH = db_paths_for_month(new_month)
+    TEMP_DB_PATH = BASE_DATA_DIR / f'.inventory-{new_month}.db.tmp'
+    # create empty new DB
+    open(TEMP_DB_PATH, 'w').close()
+    _create_schema()
+    print(f'[ROLL-OVER] New monthly DB created: {DB_ENCRYPTED_PATH.name}')
+
+# ---------- init ----------
+def initialize_database(master_key: str):
+    global _temp_db_path, _encryption_key
+    _temp_db_path = TEMP_DB_PATH
+    _encryption_key = derive_key(master_key, _get_or_create_salt())
+    if _should_roll_over():
+        _perform_roll_over()
+    # normal startup
+    if DB_ENCRYPTED_PATH.exists():
+        _decrypt_to_temp()
+    else:
+        open(_temp_db_path, 'w').close()
+    _create_schema()
+    atexit.register(_cleanup)
+    # background nightly backup
+    threading.Timer(86400, _nightly_loop).start()   # 24 h
+
+def _nightly_loop():
+    nightly_backup()
+    threading.Timer(86400, _nightly_loop).start()
+
+# ---------- existing helpers (unchanged) ----------
+def _get_or_create_salt():
+    if SALT_PATH.exists():
+        return SALT_PATH.read_bytes()
+    salt = generate_salt()
+    SALT_PATH.write_bytes(salt)
+    return salt
+
+def _decrypt_to_temp():
+    encrypted = DB_ENCRYPTED_PATH.read_bytes()
+    decrypted = decrypt_data(encrypted, _encryption_key)
+    TEMP_DB_PATH.write_bytes(decrypted)
+
+def encrypt_and_save():
+    if not (_temp_db_path and _temp_db_path.exists()):
+        return
+    data = _temp_db_path.read_bytes()
+    enc = encrypt_data(data, _encryption_key)
+    DB_ENCRYPTED_PATH.write_bytes(enc)
+    # secure wipe temp
+    _temp_db_path.write_bytes(b'\0'*len(data))
+    _temp_db_path.unlink()
 
 def initialize_database(master_key: str):
     global _temp_db_path, _encryption_key

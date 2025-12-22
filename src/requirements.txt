@@ -1,0 +1,4 @@
+cryptography
+bottle==0.12.25
+google-api-python-client==2.88.0
+google-auth==2.17.3

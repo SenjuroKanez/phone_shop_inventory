@@ -1,2 +1,0 @@
-cryptography
-bottle==0.12.25
