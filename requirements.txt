@@ -1,0 +1,7 @@
+PyQt6==6.6.1
+sqlcipher3==3.9.2.post1
+pycryptodome==3.19.0
+python-dotenv==1.0.0
+pyinstaller==6.3.0
+qrcode==7.4.2
+Pillow==10.1.0
